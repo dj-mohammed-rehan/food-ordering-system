@@ -8,7 +8,7 @@
 
 ## 🌐 Live Demo
 
-**[Visit Food Ordering System](https://astrocare-main.tiiny.site/)**
+**[Visit Food Ordering System](https://food-ordering-system-me85.onrender.com/)**
 
 ## 📌 About the Project
 
