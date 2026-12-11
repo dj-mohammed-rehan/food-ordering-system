@@ -219,6 +219,7 @@
                 ${ord.is_vip ? "EXPRESS" : "STANDARD"}
               </span>
               ${idx === 0 ? '<span class="text-xs font-bold text-emerald-700">Next for Dispatch</span>' : ''}
+              ${ord.rejection_count > 0 ? `<span class="px-1.5 py-0.5 rounded text-xs font-semibold bg-red-500/15 text-red-700">Returned by ${escapeHtml(ord.last_rejected_by)}</span>` : ''}
             </div>
             <div class="text-[var(--muted-foreground)] mt-1">
               ${escapeHtml(ord.customer_name)} | ${escapeHtml(ord.delivery_address)}
@@ -256,9 +257,14 @@
               Address: ${escapeHtml(ord.delivery_address)}
             </div>
           </div>
-          <button type="button" onclick="markOrderDelivered(${ord.order_id})" class="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs rounded-md shrink-0">
-            Mark Delivered
-          </button>
+          <div class="flex flex-col sm:flex-row gap-2 shrink-0">
+            <button type="button" onclick="markOrderDelivered(${ord.order_id})" class="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs rounded-md">
+              Mark Delivered
+            </button>
+            <button type="button" onclick="rejectOrder(${ord.order_id})" class="px-3 py-1.5 border border-red-700 text-red-700 hover:bg-red-700 hover:text-white font-semibold text-xs rounded-md">
+              Reject Order
+            </button>
+          </div>
         </div>
       `).join("");
     }
@@ -323,6 +329,24 @@
         await loadAgentState();
       } else {
         showToast(data.error || "Could not mark delivered.", false);
+      }
+    }
+
+    async function rejectOrder(orderId) {
+      if (!confirm(`Reject order #${orderId}? It goes back to the pending queue for another rider.`)) return;
+
+      const res = await fetch("/api/agents/reject", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order_id: orderId })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast(data.message, true);
+        await loadAgentState();
+      } else {
+        showToast(data.error || "Could not reject this order.", false);
+        await loadAgentState();
       }
     }
 

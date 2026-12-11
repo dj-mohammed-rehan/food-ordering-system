@@ -369,6 +369,9 @@
       } else if (ord.status === "DELIVERED") {
         statusLabel = "DELIVERED";
         statusStyle = "bg-emerald-700 text-white";
+      } else if (ord.status === "CANCELLED") {
+        statusLabel = "CANCELLED";
+        statusStyle = "bg-red-700 text-white";
       }
 
       const itemsSummary = (ord.items || []).map(i => `${i.quantity} x ${escapeHtml(i.name)}`).join(", ");
@@ -387,8 +390,40 @@
             <div><span class="text-[var(--muted-foreground)]">Delivery Partner:</span> <span class="font-medium text-[var(--foreground)]">${escapeHtml(ord.assigned_agent_name)}</span></div>
             <div><span class="text-[var(--muted-foreground)]">Total Bill:</span> <span class="mono font-bold text-[var(--foreground)]">Rs. ${Number(ord.total_amount).toFixed(2)}</span></div>
           </div>
+          ${ord.status === "QUEUED" ? `
+          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)]">
+            <button type="button" onclick="cancelOrderCustomer(${ord.order_id})" class="px-3 py-1.5 bg-red-700 hover:bg-red-800 text-white text-xs font-semibold rounded-md">
+              Cancel Order
+            </button>
+            <span class="text-xs text-[var(--muted-foreground)]">You can cancel until a delivery partner picks the order up.</span>
+            ${ord.rejection_count > 0 ? `<span class="text-xs font-semibold text-amber-700">A delivery partner returned this order; it is back in the queue for another rider.</span>` : ""}
+          </div>` : ""}
+          ${ord.status === "CANCELLED" ? `
+          <div class="pt-2 border-t border-[var(--border)] text-xs font-semibold text-red-700">
+            This order was cancelled${ord.cancelled_by ? ` by ${escapeHtml(ord.cancelled_by)}` : ""}.
+          </div>` : ""}
         </div>
       `;
+    }
+
+    async function cancelOrderCustomer(orderId) {
+      if (!confirm(`Cancel order #${orderId}? This cannot be undone.`)) return;
+
+      const res = await fetch("/api/orders/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order_id: orderId, cancelled_by: "customer" })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        showToast(data.error || "Could not cancel this order.", false);
+        await trackOrderCustomer();
+        return;
+      }
+
+      showToast(data.message, true);
+      document.getElementById("userTrackInput").value = orderId;
+      await trackOrderCustomer();
     }
 
     async function resetSession() {

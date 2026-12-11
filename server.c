@@ -89,7 +89,11 @@ typedef struct Order {
     int assigned_agent_id;
     char assigned_agent_name[MAX_NAME];
     int delivery_dist_km;
-    char status[32]; /* "QUEUED", "OUT_FOR_DELIVERY", "DELIVERED" */
+    char status[32]; /* "QUEUED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED" */
+    char cancelled_by[16]; /* "customer", "admin" or empty */
+    int rejection_count;   /* times a rider sent this order back */
+    char last_rejected_by[MAX_NAME]; /* rider who returned it last */
+    int last_rejected_agent_id;
     CartItem *items_head;
 } Order;
 
@@ -100,6 +104,7 @@ typedef struct {
 
 typedef struct HistoryNode {
     Order *order_data;
+    char event[16]; /* "DELIVERED", "CANCELLED" or "REJECTED" */
     struct HistoryNode *prev;
     struct HistoryNode *next;
 } HistoryNode;
@@ -482,6 +487,45 @@ Order* dequeueOrderPQ(void) {
     return root;
 }
 
+/* Index of an order inside the min-heap, or -1 when it is not queued. */
+int findOrderInPQ(Order *ord) {
+    for (int i = 0; i < order_pq.size; i++) {
+        if (order_pq.heap[i] == ord) return i;
+    }
+    return -1;
+}
+
+/* Restore heap order upwards from idx (used when a moved node outranks its parent). */
+void siftUpOrderPQ(int idx) {
+    while (idx > 0) {
+        int parent = (idx - 1) / 2;
+        if (order_pq.heap[parent]->priority_score <= order_pq.heap[idx]->priority_score) break;
+        swapOrders(&order_pq.heap[parent], &order_pq.heap[idx]);
+        idx = parent;
+    }
+}
+
+/*
+ * Remove an arbitrary order from the min-heap and keep the heap valid.
+ * The last leaf is moved into the vacated slot, then sifted down and up so no
+ * hole is left behind and the remaining orders keep their priority order.
+ */
+int removeOrderFromPQ(Order *ord) {
+    int idx = findOrderInPQ(ord);
+    if (idx < 0) return 0;
+
+    order_pq.size--;
+    if (idx == order_pq.size) {
+        order_pq.heap[idx] = NULL; /* removed the last leaf */
+        return 1;
+    }
+    order_pq.heap[idx] = order_pq.heap[order_pq.size];
+    order_pq.heap[order_pq.size] = NULL;
+    minHeapify(idx);
+    siftUpOrderPQ(idx);
+    return 1;
+}
+
 void computeShortestDistances(int src_zone, int dist[MAX_ZONES]) {
     int visited[MAX_ZONES] = {0};
     for (int i = 0; i < MAX_ZONES; i++) dist[i] = INF;
@@ -527,10 +571,12 @@ int resolveZoneFromAddress(const char *address) {
     return (int)(hash + 1);
 }
 
-void appendToHistoryDLL(Order *ord) {
+void appendToHistoryDLL(Order *ord, const char *event) {
     HistoryNode *node = (HistoryNode*)malloc(sizeof(HistoryNode));
     if (!node) return;
     node->order_data = ord;
+    strncpy(node->event, event ? event : ord->status, sizeof(node->event) - 1);
+    node->event[sizeof(node->event) - 1] = '\0';
     node->next = NULL;
     node->prev = history_tail;
     if (history_tail) history_tail->next = node;
@@ -618,6 +664,10 @@ Order* placeCustomerOrder(const char *cust_name, const char *address, int is_vip
     strcpy(ord->assigned_agent_name, "Unassigned");
     ord->delivery_dist_km = 0;
     strcpy(ord->status, "QUEUED");
+    ord->cancelled_by[0] = '\0';
+    ord->rejection_count = 0;
+    ord->last_rejected_by[0] = '\0';
+    ord->last_rejected_agent_id = -1;
 
     float total = 0.0f;
     CartItem *curr = cart_head;
@@ -644,6 +694,26 @@ Order* placeCustomerOrder(const char *cust_name, const char *address, int is_vip
     return ord;
 }
 
+/* Closest available rider to the hub, optionally skipping one rider id (-1 skips nobody). */
+int pickBestAvailableAgent(int skip_agent_id) {
+    int hub_dist[MAX_ZONES];
+    computeShortestDistances(0, hub_dist);
+
+    int best_idx = -1;
+    int min_pickup = INF;
+    for (int i = 0; i < MAX_AGENTS; i++) {
+        if (!agents[i].is_available) continue;
+        if (skip_agent_id != -1 && agents[i].agent_id == skip_agent_id) continue;
+        int d = hub_dist[agents[i].current_zone];
+        if (d < min_pickup ||
+           (d == min_pickup && best_idx != -1 && agents[i].completed_deliveries < agents[best_idx].completed_deliveries)) {
+            min_pickup = d;
+            best_idx = i;
+        }
+    }
+    return best_idx;
+}
+
 Order* dispatchOrderToRider(char *msg, size_t msg_cap) {
     if (order_pq.size == 0) {
         snprintf(msg, msg_cap, "No pending orders in the dispatch queue.");
@@ -653,24 +723,17 @@ Order* dispatchOrderToRider(char *msg, size_t msg_cap) {
     int hub_dist[MAX_ZONES];
     computeShortestDistances(0, hub_dist);
 
-    int best_idx = -1;
-    int min_pickup = INF;
-    for (int i = 0; i < MAX_AGENTS; i++) {
-        if (agents[i].is_available) {
-            int d = hub_dist[agents[i].current_zone];
-            if (d < min_pickup ||
-               (d == min_pickup && best_idx != -1 && agents[i].completed_deliveries < agents[best_idx].completed_deliveries)) {
-                min_pickup = d;
-                best_idx = i;
-            }
-        }
-    }
+    /* Prefer a rider other than the one who just rejected the order at the front of the queue. */
+    int skip_id = order_pq.heap[0]->last_rejected_agent_id;
+    int best_idx = pickBestAvailableAgent(skip_id);
+    if (best_idx == -1 && skip_id != -1) best_idx = pickBestAvailableAgent(-1);
 
     if (best_idx == -1) {
         snprintf(msg, msg_cap, "All riders are currently out on delivery.");
         return NULL;
     }
 
+    int min_pickup = hub_dist[agents[best_idx].current_zone];
     Order *ord = dequeueOrderPQ();
     DeliveryAgent *ag = &agents[best_idx];
 
@@ -714,9 +777,126 @@ Order* markOrderDeliveredByRider(int order_id, char *msg, size_t msg_cap) {
         ag->active_order_id = -1;
         ag->completed_deliveries++;
     }
-    appendToHistoryDLL(ord);
+    appendToHistoryDLL(ord, "DELIVERED");
 
     snprintf(msg, msg_cap, "Order #%d marked delivered by %s.", ord->order_id, ord->assigned_agent_name);
+    return ord;
+}
+
+/*
+ * Cancel a placed order while it is still pending in the min-heap.
+ * Cancelling removes it from the priority queue (with a real reheapify), marks the
+ * hash entry CANCELLED and appends it to the history DLL. An order already given to
+ * a rider, already delivered, or already cancelled cannot be cancelled again.
+ */
+Order* cancelOrder(int order_id, const char *cancelled_by, char *msg, size_t msg_cap) {
+    Order *ord = searchOrderHash(order_id, NULL);
+    if (!ord) {
+        snprintf(msg, msg_cap, "Order #%d not found.", order_id);
+        return NULL;
+    }
+    if (strcmp(ord->status, "CANCELLED") == 0) {
+        snprintf(msg, msg_cap, "Order #%d is already cancelled.", order_id);
+        return NULL;
+    }
+    if (strcmp(ord->status, "DELIVERED") == 0) {
+        snprintf(msg, msg_cap, "Order #%d is already delivered and cannot be cancelled.", order_id);
+        return NULL;
+    }
+    if (strcmp(ord->status, "OUT_FOR_DELIVERY") == 0) {
+        snprintf(msg, msg_cap, "Order #%d is already with a delivery partner and can no longer be cancelled.", order_id);
+        return NULL;
+    }
+    if (strcmp(ord->status, "QUEUED") != 0) {
+        snprintf(msg, msg_cap, "Order #%d cannot be cancelled in its current state.", order_id);
+        return NULL;
+    }
+    if (!removeOrderFromPQ(ord)) {
+        snprintf(msg, msg_cap, "Order #%d is not in the pending queue.", order_id);
+        return NULL;
+    }
+
+    strcpy(ord->status, "CANCELLED");
+    strncpy(ord->cancelled_by, cancelled_by ? cancelled_by : "customer", sizeof(ord->cancelled_by) - 1);
+    ord->cancelled_by[sizeof(ord->cancelled_by) - 1] = '\0';
+    appendToHistoryDLL(ord, "CANCELLED");
+
+    snprintf(msg, msg_cap, "Order #%d cancelled and removed from the pending queue.", ord->order_id);
+    return ord;
+}
+
+/*
+ * A delivery partner sends an order back. The order returns to the min-heap pending
+ * queue (reheapified by enqueueOrderPQ) so it can go out with another rider, the
+ * rider becomes available again, the hash entry goes back to QUEUED, and a REJECTED
+ * event is recorded in the history DLL.
+ */
+Order* rejectOrderByRider(int order_id, char *msg, size_t msg_cap) {
+    Order *ord = searchOrderHash(order_id, NULL);
+    if (!ord) {
+        snprintf(msg, msg_cap, "Order #%d not found.", order_id);
+        return NULL;
+    }
+    if (strcmp(ord->status, "DELIVERED") == 0) {
+        snprintf(msg, msg_cap, "Order #%d is already delivered and cannot be rejected.", order_id);
+        return NULL;
+    }
+    if (strcmp(ord->status, "CANCELLED") == 0) {
+        snprintf(msg, msg_cap, "Order #%d is cancelled and cannot be rejected.", order_id);
+        return NULL;
+    }
+    if (strcmp(ord->status, "OUT_FOR_DELIVERY") != 0) {
+        snprintf(msg, msg_cap, "Order #%d is not with a delivery partner, so it cannot be rejected.", order_id);
+        return NULL;
+    }
+    if (order_pq.size >= MAX_HEAP_ORDERS) {
+        snprintf(msg, msg_cap, "Pending queue is full; order #%d stays with its rider.", order_id);
+        return NULL;
+    }
+
+    int agent_idx = -1;
+    for (int i = 0; i < MAX_AGENTS; i++) {
+        if (agents[i].agent_id == ord->assigned_agent_id) {
+            agent_idx = i;
+            break;
+        }
+    }
+    if (agent_idx < 0) {
+        snprintf(msg, msg_cap, "Order #%d has no delivery partner assigned.", order_id);
+        return NULL;
+    }
+
+    char rider[MAX_NAME];
+    strncpy(rider, agents[agent_idx].name, MAX_NAME - 1);
+    rider[MAX_NAME - 1] = '\0';
+
+    ord->rejection_count++;
+    strncpy(ord->last_rejected_by, rider, MAX_NAME - 1);
+    ord->last_rejected_by[MAX_NAME - 1] = '\0';
+    ord->last_rejected_agent_id = agents[agent_idx].agent_id;
+
+    agents[agent_idx].is_available = 1;
+    agents[agent_idx].active_order_id = -1;
+
+    ord->assigned_agent_id = -1;
+    strcpy(ord->assigned_agent_name, "Unassigned");
+    ord->delivery_dist_km = 0;
+    strcpy(ord->status, "QUEUED");
+
+    if (!enqueueOrderPQ(ord)) {
+        /* Capacity was checked above; restore the previous state if it still fails. */
+        strcpy(ord->status, "OUT_FOR_DELIVERY");
+        ord->assigned_agent_id = agents[agent_idx].agent_id;
+        strncpy(ord->assigned_agent_name, rider, MAX_NAME - 1);
+        ord->assigned_agent_name[MAX_NAME - 1] = '\0';
+        agents[agent_idx].is_available = 0;
+        agents[agent_idx].active_order_id = ord->order_id;
+        snprintf(msg, msg_cap, "Pending queue is full; order #%d stays with %s.", order_id, rider);
+        return NULL;
+    }
+
+    appendToHistoryDLL(ord, "REJECTED");
+    snprintf(msg, msg_cap, "Order #%d rejected by %s and returned to the pending queue.", order_id, rider);
     return ord;
 }
 
@@ -781,7 +961,8 @@ void serve_html_file(sock_t client, const char *filepath) {
     free(content);
 }
 
-void serialize_order_json(Order *o, char *buf, size_t *pos, size_t cap) {
+void serialize_order_json_as(Order *o, const char *status_override, char *buf, size_t *pos, size_t cap) {
+    const char *status = status_override ? status_override : o->status;
     buf_appendf(buf, pos, cap, "{\"order_id\":%d,\"customer_name\":", o->order_id);
     buf_append_json_str(buf, pos, cap, o->customer_name);
     buf_appendf(buf, pos, cap, ",\"delivery_address\":");
@@ -790,9 +971,13 @@ void serialize_order_json(Order *o, char *buf, size_t *pos, size_t cap) {
     buf_append_json_str(buf, pos, cap, zone_names[o->dest_zone]);
     buf_appendf(buf, pos, cap, ",\"is_vip\":%s,\"priority_score\":%d,\"total_amount\":%.2f,\"status\":",
                 o->is_vip ? "true" : "false", o->priority_score, o->total_amount);
-    buf_append_json_str(buf, pos, cap, o->status);
+    buf_append_json_str(buf, pos, cap, status);
     buf_appendf(buf, pos, cap, ",\"assigned_agent_id\":%d,\"assigned_agent_name\":", o->assigned_agent_id);
     buf_append_json_str(buf, pos, cap, o->assigned_agent_name);
+    buf_appendf(buf, pos, cap, ",\"cancelled_by\":");
+    buf_append_json_str(buf, pos, cap, o->cancelled_by);
+    buf_appendf(buf, pos, cap, ",\"rejection_count\":%d,\"last_rejected_by\":", o->rejection_count);
+    buf_append_json_str(buf, pos, cap, o->last_rejected_by);
     buf_appendf(buf, pos, cap, ",\"delivery_dist_km\":%d,\"items\":[", o->delivery_dist_km);
 
     CartItem *c = o->items_head;
@@ -806,6 +991,10 @@ void serialize_order_json(Order *o, char *buf, size_t *pos, size_t cap) {
         c = c->next;
     }
     buf_appendf(buf, pos, cap, "]}");
+}
+
+void serialize_order_json(Order *o, char *buf, size_t *pos, size_t cap) {
+    serialize_order_json_as(o, NULL, buf, pos, cap);
 }
 
 /* ======================================================================================
@@ -988,6 +1177,40 @@ void handle_request(sock_t client, const char *method, const char *path_with_que
         return;
     }
 
+    /* --- API: POST /api/orders/cancel --- */
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/orders/cancel") == 0) {
+        int oid = json_get_int(body, "order_id", -1);
+        char by[16] = {0};
+        if (!json_get_str(body, "cancelled_by", by, sizeof(by)) || strlen(by) == 0) {
+            strcpy(by, "customer");
+        }
+        if (strcmp(by, "admin") != 0) strcpy(by, "customer");
+
+        if (oid <= 0) {
+            send_json(client, "400 Bad Request", "{\"ok\":false,\"error\":\"Valid numeric order_id required.\"}");
+            free(resp);
+            return;
+        }
+
+        char msg[200] = {0};
+        Order *ord = cancelOrder(oid, by, msg, sizeof(msg));
+        if (!ord) {
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, "{\"ok\":false,\"error\":");
+            buf_append_json_str(resp, &pos, RESP_BUF_SIZE, msg);
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, "}");
+            send_json(client, "400 Bad Request", resp);
+        } else {
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, "{\"ok\":true,\"message\":");
+            buf_append_json_str(resp, &pos, RESP_BUF_SIZE, msg);
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, ",\"order\":");
+            serialize_order_json(ord, resp, &pos, RESP_BUF_SIZE);
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, "}");
+            send_json(client, "200 OK", resp);
+        }
+        free(resp);
+        return;
+    }
+
     /* --- API: GET /api/orders/track?id=1001 --- */
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/orders/track") == 0) {
         int oid = -1;
@@ -1117,6 +1340,33 @@ void handle_request(sock_t client, const char *method, const char *path_with_que
         return;
     }
 
+    /* --- API: POST /api/agents/reject --- */
+    if (strcmp(method, "POST") == 0 && strcmp(path, "/api/agents/reject") == 0) {
+        int oid = json_get_int(body, "order_id", -1);
+        if (oid <= 0) {
+            send_json(client, "400 Bad Request", "{\"ok\":false,\"error\":\"Valid numeric order_id required.\"}");
+            free(resp);
+            return;
+        }
+        char msg[200] = {0};
+        Order *ord = rejectOrderByRider(oid, msg, sizeof(msg));
+        if (!ord) {
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, "{\"ok\":false,\"error\":");
+            buf_append_json_str(resp, &pos, RESP_BUF_SIZE, msg);
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, "}");
+            send_json(client, "400 Bad Request", resp);
+        } else {
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, "{\"ok\":true,\"message\":");
+            buf_append_json_str(resp, &pos, RESP_BUF_SIZE, msg);
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, ",\"order\":");
+            serialize_order_json(ord, resp, &pos, RESP_BUF_SIZE);
+            buf_appendf(resp, &pos, RESP_BUF_SIZE, "}");
+            send_json(client, "200 OK", resp);
+        }
+        free(resp);
+        return;
+    }
+
     /* --- API: GET /api/admin/history?reverse=0|1 --- */
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/admin/history") == 0) {
         int reverse = 0;
@@ -1128,7 +1378,7 @@ void handle_request(sock_t client, const char *method, const char *path_with_que
         while (curr) {
             if (!first) buf_appendf(resp, &pos, RESP_BUF_SIZE, ",");
             first = 0;
-            serialize_order_json(curr->order_data, resp, &pos, RESP_BUF_SIZE);
+            serialize_order_json_as(curr->order_data, curr->event, resp, &pos, RESP_BUF_SIZE);
             curr = reverse ? curr->prev : curr->next;
         }
         buf_appendf(resp, &pos, RESP_BUF_SIZE, "]}");
