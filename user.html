@@ -8,11 +8,11 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     :root {
-      --background: #f8fafc;
-      --card: #ffffff;
-      --foreground: #0f172a;
-      --muted-foreground: #475569;
-      --border: #cbd5e1;
+      --background: #FBF8F1;
+      --card: #FFFFFF;
+      --foreground: #161C1A;
+      --muted-foreground: #5C6660;
+      --border: #D9DED3;
     }
     body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
@@ -443,5 +443,65 @@
       await loadCart();
     };
   </script>
+<style id="deck-theme">
+    html, body { background-color: #FBF8F1 !important; color: #161C1A !important; }
+    body { font-family: "Calibri", "Segoe UI", system-ui, -apple-system, sans-serif !important; }
+    .mono { font-family: "Consolas", ui-monospace, SFMono-Regular, Menlo, monospace !important; letter-spacing: 0.02em; }
+    h1, h2, h3 { letter-spacing: -0.01em; }
+
+    .border { border-color: #D9DED3 !important; }
+    .border-t { border-top-color: #D9DED3 !important; }
+    .border-b { border-bottom-color: #D9DED3 !important; }
+    .border-l { border-left-color: #D9DED3 !important; }
+    .border-r { border-right-color: #D9DED3 !important; }
+
+    .bg-emerald-700 { background-color: #0F5845 !important; }
+    .bg-emerald-800 { background-color: #14302A !important; }
+    .bg-emerald-500 { background-color: #2F6B57 !important; }
+    .bg-emerald-600 { background-color: #136B53 !important; }
+    .border-emerald-700 { border-color: #0F5845 !important; }
+    .text-emerald-700 { color: #0F5845 !important; }
+    .text-emerald-800 { color: #14302A !important; }
+
+    .bg-slate-50 { background-color: #FBF8F1 !important; }
+    .bg-slate-100 { background-color: #F1EFE4 !important; }
+    .bg-slate-200 { background-color: #E4E6DC !important; }
+    .bg-white { background-color: #FFFFFF !important; }
+    .text-slate-900 { color: #161C1A !important; }
+    .text-slate-800 { color: #1D2422 !important; }
+    .text-slate-700 { color: #3A423E !important; }
+    .text-slate-600 { color: #5C6660 !important; }
+    .text-slate-500 { color: #5C6660 !important; }
+    .text-slate-400 { color: #8A948D !important; }
+    .border-slate-200 { border-color: #D9DED3 !important; }
+    .border-slate-300 { border-color: #D9DED3 !important; }
+
+    .bg-amber-500 { background-color: #A98445 !important; }
+    .bg-amber-700 { background-color: #8C6A34 !important; }
+    .text-amber-700 { color: #8C6A34 !important; }
+    .text-amber-800 { color: #6E5329 !important; }
+    .border-amber-700 { border-color: #8C6A34 !important; }
+
+    .bg-red-500 { background-color: #9C3D33 !important; }
+    .bg-red-700 { background-color: #8A3529 !important; }
+    .bg-red-800 { background-color: #6F2A20 !important; }
+    .text-red-700 { color: #8A3529 !important; }
+    .border-red-700 { border-color: #9C3D33 !important; }
+
+    .hover\:bg-emerald-800:hover { background-color: #14302A !important; }
+    .hover\:bg-red-700:hover { background-color: #8A3529 !important; }
+    .hover\:bg-red-800:hover { background-color: #6F2A20 !important; }
+    .hover\:bg-slate-100:hover { background-color: #F1EFE4 !important; }
+    .focus\:border-emerald-700:focus { border-color: #0F5845 !important; }
+
+    .shadow, .shadow-sm, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl, .shadow-inner { box-shadow: none !important; }
+    [class*="bg-gradient"] { background-image: none !important; }
+    .rounded-sm { border-radius: 3px !important; }
+    .rounded, .rounded-md { border-radius: 4px !important; }
+    .rounded-lg { border-radius: 5px !important; }
+    .rounded-xl { border-radius: 6px !important; }
+    .rounded-2xl { border-radius: 8px !important; }
+    button.rounded-full { border-radius: 4px !important; }
+  </style>
 </body>
 </html>
