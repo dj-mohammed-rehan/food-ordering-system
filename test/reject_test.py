@@ -5,7 +5,8 @@ import sys
 import urllib.request
 import urllib.error
 
-BASE = "http://127.0.0.1:8099"
+import os
+BASE = os.environ.get("BASE", "http://127.0.0.1:8099")
 results = []
 
 

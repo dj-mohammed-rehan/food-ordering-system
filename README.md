@@ -23,6 +23,8 @@ The main focus of this project is the practical implementation of **Data Structu
 - 🍔 Interactive food ordering interface
 - 🛒 Food selection and order management
 - 📦 Order tracking and status management
+- 🚫 Order cancellation while pending (customer or admin), with a real min-heap removal
+- ↩️ Rider rejection that returns an order to the priority queue for another rider
 - 🚴 Rider and delivery management
 - ⚡ Efficient order prioritization
 - 📍 Delivery route optimization
